@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>PawFind — Find & Adopt Dogs</title>
+<link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800;900&family=Lato:wght@300;400;700&display=swap" rel="stylesheet"/>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css"/>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<!-- Firebase -->
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+import { getDatabase, ref, push, onValue, set } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyCrdjc8o10z36qR-7AWQro2qktTT9ZNshY",
+  authDomain: "pawfind-febbc.firebaseapp.com",
+  databaseURL: "https://pawfind-febbc-default-rtdb.firebaseio.com",
+  projectId: "pawfind-febbc",
+  storageBucket: "pawfind-febbc.firebasestorage.app",
+  messagingSenderId: "732948028875",
+  appId: "1:732948028875:web:3bb6e12307b782b8a9aa4e"
+};
+
+const app = initializeApp(firebaseConfig);
+const db = getDatabase(app);
+
+// ── DB HELPERS ─────────────────────────────────────────────────────────────
+window.PawDB = {
+  listenDogs(cb){ onValue(ref(db,'dogs'), snap=>{ const v=snap.val(); cb(v?Object.entries(v).map(([k,d])=>({...d,_key:k})):[]); }) },
+  addReport(r){ push(ref(db,'reported'),{...r, time: new Date().toLocaleString()}); },
+  addRequest(r){ push(ref(db,'requests'),{...r, status:'pending', time: new Date().toLocaleString()}); },
+  listenReported(cb){ onValue(ref(db,'reported'), snap=>{ const v=snap.val(); cb(v?Object.entries(v).map(([k,d])=>({...d,_key:k})):[]); }) },
+  listenRequests(cb){ onValue(ref(db,'requests'), snap=>{ const v=snap.val(); cb(v?Object.entries(v).map(([k,d])=>({...d,_key:k})):[]); }) },
+  getRatingInfo(ratings){
+    if(!ratings||!Object.keys(ratings).length) return {avg:null,color:'',label:'Unrated',dot:'⚪'};
+    const arr=Object.values(ratings);
+    const avg=(arr.reduce((a,b)=>a+b,0)/arr.length).toFixed(1);
+    const v=parseFloat(avg);
+    if(v<=2) return {avg,color:'red',label:'Not Adoptable',dot:'🔴'};
+    if(v<4)  return {avg,color:'yellow',label:'Trainable',dot:'🟡'};
+    return {avg,color:'green',label:'Easily Adoptable',dot:'🟢'};
+  }
+};
+
+// Init pages that need live data
+window.addEventListener('pawdb-ready', ()=>{
+  renderAdopt();
+  renderAbout();
+});
+window.dispatchEvent(new Event('pawdb-ready'));
+</script>
+<style>
+  :root{
+    --bg:#fffdf8;--surface:#ffffff;--surface2:#f5f0e8;
+    --border:#e8e0d0;--accent:#e8640a;--accent2:#c54d00;
+    --accent-light:#fff3eb;--text:#1a1208;--muted:#7a6a55;
+    --green:#1a7a4a;--green-bg:#eafaf2;--green-border:#b2e8cb;
+    --yellow:#a07000;--yellow-bg:#fefae8;--yellow-border:#f0e07a;
+    --red:#c0290a;--red-bg:#fdeeed;--red-border:#f5b8b0;
+  }
+  *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:'Lato',sans-serif;background:var(--bg);color:var(--text);min-height:100vh;overflow-x:hidden}
+  .header{background:var(--surface);border-bottom:2px solid var(--border);padding:16px 24px;display:flex;align-items:center;position:sticky;top:0;z-index:100;box-shadow:0 2px 16px rgba(0,0,0,0.05)}
+  .header h1{font-family:'Nunito',sans-serif;font-size:24px;font-weight:900;color:var(--accent)}
+  .header h1 span{color:var(--text)} .header p{font-size:12px;color:var(--muted);margin-top:1px}
+  .bottom-nav{position:fixed;bottom:0;left:0;right:0;background:var(--surface);border-top:2px solid var(--border);display:flex;z-index:100;box-shadow:0 -4px 20px rgba(0,0,0,0.08)}
+  .bnav-btn{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:12px 8px;gap:4px;background:transparent;border:none;cursor:pointer;color:var(--muted);font-family:'Nunito',sans-serif;font-size:11px;font-weight:700;transition:all 0.2s;position:relative}
+  .bnav-btn:hover{color:var(--accent);background:var(--accent-light)} .bnav-btn.active{color:var(--accent)}
+  .bnav-btn .bicon{font-size:22px}
+  .bnav-btn.active::after{content:'';position:absolute;bottom:0;left:20%;right:20%;height:3px;background:var(--accent);border-radius:3px 3px 0 0}
+  .main{padding:24px 20px 100px;max-width:600px;margin:0 auto}
+  .page{display:none;animation:fadeIn 0.3s ease} .page.active{display:block}
+  @keyframes fadeIn{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:translateY(0)}}
+  .page-title{font-family:'Nunito',sans-serif;font-size:24px;font-weight:900;margin-bottom:6px}
+  .page-sub{color:var(--muted);font-size:14px;margin-bottom:24px;line-height:1.5}
+  .report-card{background:var(--surface);border:1.5px solid var(--border);border-radius:20px;padding:24px;box-shadow:0 2px 16px rgba(0,0,0,0.06)}
+  .camera-box{width:100%;aspect-ratio:4/3;background:#1a1208;border-radius:16px;overflow:hidden;position:relative;display:flex;align-items:center;justify-content:center;margin-bottom:16px;border:2px solid var(--border)}
+  .camera-box video{width:100%;height:100%;object-fit:cover}
+  .camera-box canvas{width:100%;height:100%;object-fit:cover;display:none}
+  .camera-box img{width:100%;height:100%;object-fit:cover;display:none}
+  .cam-overlay{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;color:#fff;background:rgba(0,0,0,0.5);border-radius:14px}
+  .cam-overlay .cam-icon{font-size:48px} .cam-overlay p{font-size:14px;font-weight:600}
+  .cam-controls{display:flex;gap:10px;margin-bottom:16px}
+  .btn-cam{flex:1;background:var(--accent);color:#fff;border:none;border-radius:12px;padding:13px;font-family:'Nunito',sans-serif;font-size:14px;font-weight:800;cursor:pointer;transition:all 0.2s;display:flex;align-items:center;justify-content:center;gap:6px}
+  .btn-cam:hover{background:var(--accent2);transform:translateY(-1px)}
+  .btn-cam.secondary{background:var(--surface2);color:var(--text);border:1.5px solid var(--border)}
+  .loc-section{margin-bottom:16px}
+  .loc-label{font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:0.8px;margin-bottom:8px}
+  .loc-status{display:flex;align-items:center;gap:10px;padding:14px 16px;background:var(--surface2);border:1.5px solid var(--border);border-radius:12px;font-size:14px;cursor:pointer;transition:all 0.2s}
+  .loc-status:hover{border-color:var(--accent);background:var(--accent-light)}
+  .loc-status .loc-icon{font-size:20px;flex-shrink:0} .loc-status .loc-text{flex:1;color:var(--muted)} .loc-status .loc-text.set{color:var(--text);font-weight:600}
+  .loc-accuracy{font-size:11px;color:var(--green);margin-top:6px;display:flex;align-items:center;gap:4px}
+  .map-overlay{position:fixed;inset:0;z-index:200;background:#000;display:none;flex-direction:column}
+  .map-overlay.open{display:flex}
+  .map-header{background:var(--surface);padding:16px 20px;display:flex;align-items:center;gap:12px;border-bottom:2px solid var(--border)}
+  .map-header h3{font-family:'Nunito',sans-serif;font-size:18px;font-weight:800;flex:1}
+  .map-footer{background:var(--surface);padding:16px 20px;border-top:2px solid var(--border)}
+  .map-footer input{width:100%;padding:12px 16px;border:1.5px solid var(--border);border-radius:12px;font-family:'Lato',sans-serif;font-size:14px;background:var(--surface2);color:var(--text);outline:none;margin-bottom:10px}
+  .map-footer input:focus{border-color:var(--accent)}
+  .map-pin-hint{font-size:12px;color:var(--muted);margin-bottom:10px}
+  .form-group{margin-bottom:16px}
+  .form-group label{display:block;font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:0.8px;margin-bottom:8px}
+  .form-group input,.form-group textarea{width:100%;background:var(--surface2);border:1.5px solid var(--border);border-radius:12px;color:var(--text);font-family:'Lato',sans-serif;font-size:14px;padding:12px 16px;outline:none;transition:border-color 0.2s}
+  .form-group input:focus,.form-group textarea:focus{border-color:var(--accent);background:#fff}
+  .btn-submit{width:100%;background:var(--accent);color:#fff;border:none;border-radius:14px;padding:16px;font-family:'Nunito',sans-serif;font-size:16px;font-weight:900;cursor:pointer;transition:all 0.2s;margin-top:4px}
+  .btn-submit:hover{background:var(--accent2);transform:translateY(-1px);box-shadow:0 8px 24px rgba(232,100,10,0.3)}
+  .adopt-grid{display:flex;flex-direction:column;gap:16px}
+  .adopt-card{background:var(--surface);border:1.5px solid var(--border);border-radius:20px;overflow:hidden;box-shadow:0 2px 12px rgba(0,0,0,0.05);transition:transform 0.2s,box-shadow 0.2s}
+  .adopt-card:hover{transform:translateY(-2px);box-shadow:0 8px 32px rgba(0,0,0,0.1)}
+  .adopt-img{width:100%;height:200px;background:var(--surface2);display:flex;align-items:center;justify-content:center;font-size:72px;overflow:hidden}
+  .adopt-img img{width:100%;height:100%;object-fit:cover}
+  .adopt-body{padding:18px 20px}
+  .adopt-name{font-family:'Nunito',sans-serif;font-size:22px;font-weight:900}
+  .adopt-tags{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+  .atag{font-size:12px;padding:4px 10px;border-radius:99px;background:var(--surface2);color:var(--muted);border:1px solid var(--border);font-weight:600}
+  .adopt-desc{margin-top:10px;font-size:14px;color:var(--muted);line-height:1.5}
+  .adopt-footer{display:flex;align-items:center;justify-content:space-between;margin-top:16px;padding-top:14px;border-top:1px solid var(--border)}
+  .status-chip{font-size:11px;font-weight:700;padding:4px 12px;border-radius:99px;text-transform:uppercase;letter-spacing:0.5px}
+  .status-chip.green{background:var(--green-bg);color:var(--green);border:1px solid var(--green-border)}
+  .status-chip.yellow{background:var(--yellow-bg);color:var(--yellow);border:1px solid var(--yellow-border)}
+  .status-chip.red{background:var(--red-bg);color:var(--red);border:1px solid var(--red-border)}
+  .btn-adopt{background:var(--accent);color:#fff;border:none;border-radius:10px;padding:10px 20px;font-family:'Nunito',sans-serif;font-size:13px;font-weight:800;cursor:pointer;transition:all 0.2s}
+  .btn-adopt:hover{background:var(--accent2)}
+  .modal-bg{position:fixed;inset:0;background:rgba(0,0,0,0.5);z-index:300;display:none;align-items:flex-end;justify-content:center;backdrop-filter:blur(4px)}
+  .modal-bg.open{display:flex}
+  .modal{background:var(--surface);border-radius:24px 24px 0 0;padding:28px 24px 40px;width:100%;max-width:600px;animation:slideUp 0.3s cubic-bezier(.34,1.56,.64,1)}
+  @keyframes slideUp{from{transform:translateY(100%)}to{transform:translateY(0)}}
+  .modal-handle{width:40px;height:4px;background:var(--border);border-radius:2px;margin:0 auto 20px}
+  .modal h3{font-family:'Nunito',sans-serif;font-size:20px;font-weight:900;margin-bottom:6px}
+  .modal p{font-size:14px;color:var(--muted);margin-bottom:20px;line-height:1.5}
+  .modal-dog-info{display:flex;align-items:center;gap:12px;background:var(--surface2);border-radius:12px;padding:14px;margin-bottom:20px;border:1px solid var(--border)}
+  .modal-dog-name{font-family:'Nunito',sans-serif;font-size:16px;font-weight:800} .modal-dog-sub{font-size:13px;color:var(--muted)}
+  .about-hero{background:linear-gradient(135deg,var(--accent) 0%,var(--accent2) 100%);border-radius:20px;padding:36px 28px;margin-bottom:24px;color:#fff;text-align:center;position:relative;overflow:hidden}
+  .about-hero::before{content:'🐾';position:absolute;font-size:120px;opacity:0.08;right:-10px;bottom:-20px}
+  .about-hero h2{font-family:'Nunito',sans-serif;font-size:28px;font-weight:900}
+  .about-hero p{font-size:15px;opacity:0.9;margin-top:8px;line-height:1.6}
+  .about-card{background:var(--surface);border:1.5px solid var(--border);border-radius:16px;padding:22px;margin-bottom:14px}
+  .about-card h4{font-family:'Nunito',sans-serif;font-size:16px;font-weight:800;margin-bottom:8px}
+  .about-card p{font-size:14px;color:var(--muted);line-height:1.6}
+  .stat-row{display:flex;gap:12px;margin-bottom:14px}
+  .stat-box{flex:1;background:var(--accent-light);border:1.5px solid #f5c89a;border-radius:14px;padding:16px;text-align:center}
+  .stat-box .num{font-family:'Nunito',sans-serif;font-size:28px;font-weight:900;color:var(--accent)} .stat-box .lbl{font-size:12px;color:var(--muted);font-weight:700;text-transform:uppercase;letter-spacing:0.5px;margin-top:2px}
+  .toast{position:fixed;bottom:90px;left:50%;transform:translateX(-50%) translateY(60px);background:#1a1208;color:#fff;padding:12px 24px;border-radius:99px;font-size:14px;font-weight:600;z-index:400;opacity:0;transition:all 0.3s cubic-bezier(.34,1.56,.64,1);white-space:nowrap}
+  .toast.show{transform:translateX(-50%) translateY(0);opacity:1}
+  .close-btn{background:var(--surface2);border:1px solid var(--border);width:36px;height:36px;border-radius:50%;font-size:16px;cursor:pointer;display:flex;align-items:center;justify-content:center}
+  .divider{height:1px;background:var(--border);margin:20px 0}
+  .empty{text-align:center;padding:48px 20px;color:var(--muted)} .empty .big{font-size:56px;margin-bottom:12px} .empty p{font-size:15px}
+  .spinner{text-align:center;padding:40px;color:var(--muted);font-size:24px;animation:spin 1s linear infinite}
+  @keyframes spin{to{transform:rotate(360deg)}}
+</style>
+</head>
+<body>
+<div class="header">
+  <div><h1>🐾 Paw<span>Find</span></h1><p>Report · Adopt · Connect</p></div>
+</div>
+
+<main class="main">
+  <!-- REPORT -->
+  <div class="page active" id="page-report">
+    <div class="page-title">📍 Report a Found Dog</div>
+    <div class="page-sub">Snap a photo & pin the exact location so our team finds them fast.</div>
+    <div class="report-card">
+      <div class="camera-box" id="camera-box">
+        <video id="cam-video" autoplay playsinline></video>
+        <canvas id="cam-canvas"></canvas>
+        <img id="cam-captured" alt="Captured dog"/>
+        <div class="cam-overlay" id="cam-overlay"><span class="cam-icon">📷</span><p>Tap to start camera</p></div>
+      </div>
+      <div class="cam-controls">
+        <button class="btn-cam" id="btn-start-cam" onclick="startCamera()">📷 Open Camera</button>
+        <button class="btn-cam secondary" id="btn-capture" onclick="capturePhoto()" style="display:none">📸 Capture</button>
+        <button class="btn-cam secondary" id="btn-retake" onclick="retakePhoto()" style="display:none">🔄 Retake</button>
+      </div>
+      <div class="loc-section">
+        <div class="loc-label">Exact Location</div>
+        <div class="loc-status" onclick="openMapPicker()">
+          <span class="loc-icon">📍</span>
+          <span class="loc-text" id="loc-display">Tap to pin precise location</span>
+          <span>›</span>
+        </div>
+        <div class="loc-accuracy" id="loc-accuracy" style="display:none">✅ <span id="loc-accuracy-text"></span></div>
+      </div>
+      <div class="divider"></div>
+      <div class="form-group"><label>Your Name</label><input type="text" id="rep-name" placeholder="e.g. Anjali"/></div>
+      <div class="form-group"><label>Dog Description</label><textarea id="rep-desc" rows="2" placeholder="Color, size, any notable features..."></textarea></div>
+      <button class="btn-submit" onclick="submitReport()">🐾 Report This Dog</button>
+    </div>
+  </div>
+
+  <!-- ADOPT -->
+  <div class="page" id="page-adopt">
+    <div class="page-title">🏠 Adopt a Dog</div>
+    <div class="page-sub">Browse dogs looking for a forever home.</div>
+    <div class="adopt-grid" id="adopt-grid"><div class="spinner">⏳</div></div>
+  </div>
+
+  <!-- ABOUT -->
+  <div class="page" id="page-about">
+    <div class="about-hero">
+      <h2>PawFind 🐾</h2>
+      <p>We rescue, rehabilitate, and rehome stray dogs across Chennai.</p>
+    </div>
+    <div class="stat-row">
+      <div class="stat-box"><div class="num" id="stat-dogs">—</div><div class="lbl">Dogs Listed</div></div>
+      <div class="stat-box"><div class="num" id="stat-reports">—</div><div class="lbl">Reports Filed</div></div>
+      <div class="stat-box"><div class="num" id="stat-adopted">—</div><div class="lbl">Adopted</div></div>
+    </div>
+    <div class="about-card"><h4>🐕 Our Mission</h4><p>Every stray dog deserves safety and love. PawFind bridges the gap between stray dogs on the street and families ready to give them a forever home.</p></div>
+    <div class="about-card"><h4>📍 How It Works</h4><p>1. <strong>Spot a dog?</strong> Report it with a photo and pinpoint location.<br/><br/>2. <strong>Want to adopt?</strong> Browse listed dogs and submit a request.<br/><br/>3. <strong>We screen & connect.</strong> Our admins match you with the right companion.</p></div>
+    <div class="about-card"><h4>📞 Contact Us</h4><p>📧 hello@pawfind.in<br/>📱 +91 98400 00000<br/>📍 Chennai, Tamil Nadu, India</p></div>
+  </div>
+</main>
+
+<nav class="bottom-nav">
+  <button class="bnav-btn active" onclick="showPage('report')" id="bnav-report"><span class="bicon">📍</span>Report</button>
+  <button class="bnav-btn" onclick="showPage('adopt')" id="bnav-adopt"><span class="bicon">🏠</span>Adopt</button>
+  <button class="bnav-btn" onclick="showPage('about')" id="bnav-about"><span class="bicon">ℹ️</span>About Us</button>
+</nav>
+
+<!-- MAP OVERLAY -->
+<div class="map-overlay" id="map-overlay">
+  <div class="map-header">
+    <button class="close-btn" onclick="closeMapPicker()">✕</button>
+    <h3>📍 Pin Dog's Location</h3>
+  </div>
+  <div style="flex:1;display:flex;flex-direction:column;position:relative">
+    <div id="leaflet-map" style="flex:1;width:100%"></div>
+    <div style="position:absolute;top:50%;left:50%;transform:translate(-50%,-60%);font-size:36px;pointer-events:none;z-index:1000;filter:drop-shadow(0 2px 4px rgba(0,0,0,0.4))">📍</div>
+  </div>
+  <div class="map-footer">
+    <div class="map-pin-hint">📌 Drag the map so the pin lands exactly on the dog's location</div>
+    <input type="text" id="map-address-display" placeholder="Address will appear here..." readonly style="cursor:default"/>
+    <button class="btn-submit" onclick="confirmLocation()">✅ Confirm This Location</button>
+  </div>
+</div>
+
+<!-- ADOPT MODAL -->
+<div class="modal-bg" id="adopt-modal">
+  <div class="modal">
+    <div class="modal-handle"></div>
+    <h3>Request Adoption 🐾</h3>
+    <p>Tell us about yourself — we'll review and get back to you!</p>
+    <div class="modal-dog-info" id="modal-dog-info"></div>
+    <div class="form-group"><label>Your Name</label><input type="text" id="req-name" placeholder="Full name"/></div>
+    <div class="form-group"><label>Email / Phone</label><input type="text" id="req-contact" placeholder="email or phone"/></div>
+    <div class="form-group"><label>Why do you want to adopt?</label><textarea id="req-msg" rows="3" placeholder="Tell us about your home..."></textarea></div>
+    <button class="btn-submit" onclick="submitAdoptRequest()">Send Request 🐶</button>
+    <button class="btn-cam secondary" style="width:100%;margin-top:10px" onclick="closeModal()">Cancel</button>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+// ── NAV ───────────────────────────────────────────────────────────────────
+function showPage(name){
+  document.querySelectorAll('.page').forEach(p=>p.classList.remove('active'));
+  document.querySelectorAll('.bnav-btn').forEach(b=>b.classList.remove('active'));
+  document.getElementById('page-'+name).classList.add('active');
+  document.getElementById('bnav-'+name).classList.add('active');
+}
+
+// ── CAMERA ────────────────────────────────────────────────────────────────
+let stream=null,capturedImg=null;
+async function startCamera(){
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}},audio:false});
+    document.getElementById('cam-video').srcObject=stream;
+    document.getElementById('cam-video').style.display='block';
+    document.getElementById('cam-captured').style.display='none';
+    document.getElementById('cam-overlay').style.display='none';
+    document.getElementById('btn-start-cam').style.display='none';
+    document.getElementById('btn-capture').style.display='flex';
+  }catch(e){showToast('📷 Camera permission denied')}
+}
+function capturePhoto(){
+  const video=document.getElementById('cam-video');
+  const canvas=document.getElementById('cam-canvas');
+  canvas.width=video.videoWidth||640;canvas.height=video.videoHeight||480;
+  canvas.getContext('2d').drawImage(video,0,0);
+  capturedImg=canvas.toDataURL('image/jpeg',0.6);
+  document.getElementById('cam-captured').src=capturedImg;
+  document.getElementById('cam-captured').style.display='block';
+  document.getElementById('cam-video').style.display='none';
+  if(stream)stream.getTracks().forEach(t=>t.stop());
+  document.getElementById('btn-capture').style.display='none';
+  document.getElementById('btn-retake').style.display='flex';
+  document.getElementById('btn-start-cam').style.display='flex';
+  document.getElementById('btn-start-cam').textContent='📷 Retake';
+  showToast('📸 Photo captured!');
+}
+function retakePhoto(){capturedImg=null;document.getElementById('cam-captured').style.display='none';document.getElementById('cam-overlay').style.display='flex';document.getElementById('btn-start-cam').style.display='flex';document.getElementById('btn-start-cam').textContent='📷 Open Camera';document.getElementById('btn-capture').style.display='none';document.getElementById('btn-retake').style.display='none';startCamera();}
+
+// ── MAP ───────────────────────────────────────────────────────────────────
+let leafletMap=null,pickedLat=null,pickedLng=null,pickedAddress='';
+function openMapPicker(){
+  document.getElementById('map-overlay').classList.add('open');
+  setTimeout(()=>{
+    if(!leafletMap){
+      leafletMap=L.map('leaflet-map').setView([13.0827,80.2707],14);
+      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'© OpenStreetMap'}).addTo(leafletMap);
+      leafletMap.on('moveend',updateMapCenter);
+    }
+    leafletMap.invalidateSize();
+    if(navigator.geolocation)navigator.geolocation.getCurrentPosition(p=>leafletMap.setView([p.coords.latitude,p.coords.longitude],17),()=>{});
+  },300);
+}
+function updateMapCenter(){const c=leafletMap.getCenter();pickedLat=c.lat.toFixed(6);pickedLng=c.lng.toFixed(6);reverseGeocode(c.lat,c.lng);}
+async function reverseGeocode(lat,lng){
+  try{
+    const r=await fetch(`https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lng}&format=json`);
+    const d=await r.json();const a=d.address||{};const parts=[];
+    if(a.road||a.pedestrian)parts.push(a.road||a.pedestrian);
+    if(a.neighbourhood||a.suburb)parts.push(a.neighbourhood||a.suburb);
+    if(a.city||a.town||a.village)parts.push(a.city||a.town||a.village);
+    if(a.state)parts.push(a.state);
+    pickedAddress=parts.length?parts.join(', '):`${lat}, ${lng}`;
+    document.getElementById('map-address-display').value=pickedAddress;
+  }catch(e){pickedAddress=`${lat}, ${lng}`;document.getElementById('map-address-display').value=pickedAddress;}
+}
+function confirmLocation(){
+  if(!pickedLat){showToast('⚠️ Move the map to pin a location');return}
+  document.getElementById('loc-display').textContent=pickedAddress;
+  document.getElementById('loc-display').classList.add('set');
+  document.getElementById('loc-accuracy').style.display='flex';
+  document.getElementById('loc-accuracy-text').textContent=`${pickedLat}, ${pickedLng}`;
+  closeMapPicker();showToast('📍 Location pinned!');
+}
+function closeMapPicker(){document.getElementById('map-overlay').classList.remove('open');}
+
+// ── SUBMIT REPORT ─────────────────────────────────────────────────────────
+function submitReport(){
+  if(!capturedImg){showToast('📷 Please capture a photo first');return}
+  if(!pickedLat){showToast('📍 Please pin a location');return}
+  const name=document.getElementById('rep-name').value.trim()||'Anonymous';
+  const desc=document.getElementById('rep-desc').value.trim();
+  window.PawDB.addReport({location:pickedAddress,lat:parseFloat(pickedLat),lng:parseFloat(pickedLng),reportedBy:name,description:desc,img:capturedImg,emoji:'🐕',collected:false});
+  showToast('✅ Dog reported! Our team will respond soon.');
+  capturedImg=null;pickedLat=null;pickedLng=null;pickedAddress='';
+  document.getElementById('cam-captured').style.display='none';
+  document.getElementById('cam-overlay').style.display='flex';
+  document.getElementById('cam-overlay').innerHTML='<span class="cam-icon">📷</span><p>Tap to start camera</p>';
+  document.getElementById('btn-start-cam').style.display='flex';
+  document.getElementById('btn-start-cam').textContent='📷 Open Camera';
+  document.getElementById('btn-capture').style.display='none';
+  document.getElementById('btn-retake').style.display='none';
+  document.getElementById('loc-display').textContent='Tap to pin precise location';
+  document.getElementById('loc-display').classList.remove('set');
+  document.getElementById('loc-accuracy').style.display='none';
+  document.getElementById('rep-name').value='';
+  document.getElementById('rep-desc').value='';
+}
+
+// ── ADOPT ─────────────────────────────────────────────────────────────────
+let selectedDog=null;
+function renderAdopt(){
+  if(!window.PawDB)return;
+  window.PawDB.listenDogs(dogs=>{
+    const el=document.getElementById('adopt-grid');
+    if(!dogs.length){el.innerHTML=`<div class="empty"><div class="big">🐾</div><p>No dogs listed yet. Check back soon!</p></div>`;return}
+    el.innerHTML=dogs.map(d=>{
+      const {avg,color,label,dot}=window.PawDB.getRatingInfo(d.ratings);
+      return`<div class="adopt-card">
+        <div class="adopt-img">${d.img?`<img src="${d.img}" alt="${d.name}"/>`:`<span>${d.emoji||'🐾'}</span>`}</div>
+        <div class="adopt-body">
+          <div class="adopt-name">${d.name}</div>
+          <div class="adopt-tags">
+            <span class="atag">🐕 ${d.breed}</span><span class="atag">🎂 ${d.age}</span>
+            ${d.gender?`<span class="atag">${d.gender==='Male'?'♂':'♀'} ${d.gender}</span>`:''}
+            ${d.health?`<span class="atag">💉 ${d.health}</span>`:''}
+          </div>
+          ${d.desc?`<div class="adopt-desc">${d.desc}</div>`:''}
+          <div class="adopt-footer">
+            <div>
+              ${avg?`<div style="font-size:13px;font-weight:700">⭐ ${avg} <span style="color:var(--muted);font-weight:400;font-size:12px">(${Object.values(d.ratings||{}).length})</span></div>`:''}
+              ${avg?`<span class="status-chip ${color}">${dot} ${label}</span>`:`<span style="font-size:12px;color:var(--muted)">Not yet rated</span>`}
+            </div>
+            <button class="btn-adopt" onclick="openAdoptModal('${d._key}')">Adopt Me 🐾</button>
+          </div>
+        </div>
+      </div>`;
+    }).join('');
+  });
+}
+function openAdoptModal(key){
+  window.PawDB.listenDogs(dogs=>{
+    const dog=dogs.find(d=>d._key===key);
+    if(!dog)return;
+    selectedDog=dog;
+    document.getElementById('modal-dog-info').innerHTML=`
+      <div style="font-size:36px">${dog.img?`<img src="${dog.img}" style="width:48px;height:48px;border-radius:8px;object-fit:cover"/>`:(dog.emoji||'🐾')}</div>
+      <div><div class="modal-dog-name">${dog.name}</div><div class="modal-dog-sub">${dog.breed} · ${dog.age}</div></div>`;
+    document.getElementById('adopt-modal').classList.add('open');
+  });
+}
+function closeModal(){document.getElementById('adopt-modal').classList.remove('open')}
+function submitAdoptRequest(){
+  const name=document.getElementById('req-name').value.trim();
+  const contact=document.getElementById('req-contact').value.trim();
+  const msg=document.getElementById('req-msg').value.trim();
+  if(!name||!contact){showToast('⚠️ Please enter your name and contact');return}
+  if(!selectedDog)return;
+  window.PawDB.addRequest({name,contact,msg,dog:selectedDog.name,dogKey:selectedDog._key});
+  closeModal();
+  document.getElementById('req-name').value='';document.getElementById('req-contact').value='';document.getElementById('req-msg').value='';
+  showToast(`🐾 Request sent for ${selectedDog.name}!`);
+}
+
+// ── ABOUT ─────────────────────────────────────────────────────────────────
+function renderAbout(){
+  if(!window.PawDB)return;
+  window.PawDB.listenDogs(d=>document.getElementById('stat-dogs').textContent=d.length);
+  window.PawDB.listenReported(d=>document.getElementById('stat-reports').textContent=d.length);
+  window.PawDB.listenRequests(d=>document.getElementById('stat-adopted').textContent=d.filter(r=>r.status==='accepted').length);
+}
+
+// ── TOAST ─────────────────────────────────────────────────────────────────
+let toastTimer;
+function showToast(msg){const t=document.getElementById('toast');t.textContent=msg;t.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove('show'),3000);}
+</script>
+</body>
+</html>
